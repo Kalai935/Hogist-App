@@ -1,0 +1,22 @@
+{
+  "id": "119a94db-a7dc-4bf4-9cc3-13d79b1b927d",
+  "media_urls": [
+    "https://res.cloudinary.com/datwmpays/image/upload/v1760642695/instagram_posts/dznvrj8nmkpr1h2mrb1r.png"
+  ],
+  "media_type": "image",
+  "caption": "Capturing moments that tell stories. Perfect for Professionals (25-35)! \ud83d\udcab #creative #content #socialmedia",
+  "scheduled_time": "2025-10-16T19:29:06",
+  "username": "user",
+  "status": "posted",
+  "celery_task_id": "3ada293f-94b0-4934-b816-19cb5c31523d",
+  "posting_attempt_at": "2025-10-27T08:39:04.842628",
+  "error_message": null,
+  "media_id": "18055726490291601",
+  "created_at": "2025-10-27T08:39:04.808043",
+  "updated_at": "2025-10-27T08:44:19.375014",
+  "cloudinary_public_ids": [
+    "dznvrj8nmkpr1h2mrb1r"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

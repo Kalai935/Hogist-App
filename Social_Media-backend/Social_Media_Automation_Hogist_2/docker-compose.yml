@@ -1,0 +1,131 @@
+version: "3.9"
+
+services:
+  # ============================================================
+  # 🚀 FastAPI Backend (main.py)
+  # ============================================================
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: social_media_assistant_backend
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"     # Expose backend API to host
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+      - logs:/app/logs
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - INSTAGRAM_ACCESS_TOKEN=${INSTAGRAM_ACCESS_TOKEN}
+      - INSTAGRAM_BUSINESS_ACCOUNT_ID=${INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - FACEBOOK_PAGE_ID=${FACEBOOK_PAGE_ID}
+      - CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}
+      - CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}
+      - CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ============================================================
+  # 🧠 Streamlit Frontend
+  # ============================================================
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: social_media_assistant_streamlit
+    command: streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 8501
+    ports:
+      - "8501:8501"
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+      - logs:/app/logs
+    environment:
+      - BACKEND_URL=http://backend:8000        # 👈 Point Streamlit to FastAPI container
+      - REDIS_URL=redis://redis:6379/0
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - INSTAGRAM_ACCESS_TOKEN=${INSTAGRAM_ACCESS_TOKEN}
+      - INSTAGRAM_BUSINESS_ACCOUNT_ID=${INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - FACEBOOK_PAGE_ID=${FACEBOOK_PAGE_ID}
+      - CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}
+      - CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}
+      - CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET}
+    depends_on:
+      backend:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ============================================================
+  # ⚙️ Celery Worker
+  # ============================================================
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: social_media_assistant_celery_worker
+    command: celery -A tasks worker --loglevel=info
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+      - logs:/app/logs
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    depends_on:
+      - backend
+      - redis
+    restart: unless-stopped
+
+  # ============================================================
+  # ⏰ Celery Beat (Scheduler)
+  # ============================================================
+  celery_beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: social_media_assistant_celery_beat
+    command: celery -A tasks beat --loglevel=info --schedule=/app/beat-data/celerybeat-schedule.db
+    volumes:
+      - .:/app
+      - uploads:/app/uploads
+      - logs:/app/logs
+      - beat_data:/app/beat-data
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - backend
+      - redis
+    restart: unless-stopped
+
+  # ============================================================
+  # 🧩 Redis (Broker + Backend)
+  # ============================================================
+  redis:
+    image: redis:7-alpine
+    container_name: social_media_assistant_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+# ============================================================
+# 📦 Named Volumes
+# ============================================================
+volumes:
+  uploads:
+  logs:
+  redis_data:
+  beat_data:

@@ -1,0 +1,30 @@
+{
+  "id": "b58c99f5-23da-45a8-959b-16d0d0475664",
+  "media_urls": [
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761299450/instagram_posts/iqtb4rmyjis8bidqatpa.png",
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761299451/instagram_posts/mv2p47jfwaiktd3qisax.png",
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761299452/instagram_posts/zrknaqvrhkpejdcuscxt.png",
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761299453/instagram_posts/tpkbecvwdx27dbhp5kxy.png",
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761299455/instagram_posts/h5toglrelsz7lkv05v0b.png"
+  ],
+  "media_type": "carousel",
+  "caption": "Power up with mindful meals! \ud83c\udf3f Check out this refreshing salad with crisp cucumbers and red onions. What\u2019s your favourite healthy meal? Share below! \ud83d\udc47 #HealthyMeals #MindfulEating #EatGreen #HealthyChoices #NutritionGoals #FoodPhotography #SaladBowl #WellnessJourney #ShareYourThoughts #HealthyRecipes What's your take on this? \ud83e\udd14 Double-tap if you agree and share with someone who needs this! \ud83d\udcab",
+  "scheduled_time": "2025-10-24T10:00:00",
+  "username": "user",
+  "status": "scheduled",
+  "celery_task_id": "97a2698f-7ee0-4c8d-a5b6-d92a6d362e23",
+  "posting_attempt_at": null,
+  "error_message": null,
+  "media_id": null,
+  "created_at": "2025-10-27T08:39:29.661463",
+  "updated_at": "2025-10-27T08:39:29.700525",
+  "cloudinary_public_ids": [
+    "b0a218d41070448f8316f42bf100c1c5",
+    "aa0d169a4a104dc9ae1a4ae19662f2d3",
+    "40839f20537841df95869d3702f3de87",
+    "d29d6b9146c74b058f7bebc23620b62d",
+    "686aefc63e774159a56775e12c902fe2"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

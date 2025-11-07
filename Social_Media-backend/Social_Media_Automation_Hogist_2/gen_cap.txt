@@ -1,0 +1,1872 @@
+def generate_captions(self, media_path, media_type, style='high_engagement', custom_prompt=None, target_audience=None,business_goals=None, num_variants=3):
+    """Generate captions using Gemini API with optimized processing for reels"""
+
+    if not Config.GEMINI_API_KEY:
+        error_msg = "GEMINI_API_KEY not configured. Cannot generate captions."
+        logger.error(error_msg)
+        raise ValueError(error_msg)
+
+    temp_files = []  # Keep track of all temporary files
+    media_inputs = []  # Keep track of all media inputs
+
+    try:
+        # Use faster model for reels to reduce processing time
+        if media_type == 'reel':
+            model = genai.GenerativeModel("gemini-2.5-flash")  # or "gemini-flash-latest"
+            logger.info("Using optimized processing for reel caption generation")
+        else:
+            model = genai.GenerativeModel("gemini-2.5-flash")
+
+        # Handle both single media and carousel posts
+        media_paths = media_path if isinstance(media_path, list) else [media_path]
+
+        for path in media_paths:
+            if not path:
+                raise ValueError(f"Invalid media path: {path}")
+
+            current_media_source = None
+            temp_file_path = None
+
+            try:
+                # If media_path is a URL (from Cloudinary), use requests to download it temporarily
+                is_url = isinstance(path, str) and (path.startswith('http://') or path.startswith('https://'))
+
+                if is_url:
+                    try:
+                        logger.info(f"Downloading media from URL: {path}")
+                        timeout = 15 if media_type == 'reel' else 30
+                        response = requests.get(path, stream=True, timeout=timeout)
+                        response.raise_for_status()
+
+                        # --- NEW IMAGE READ LOGIC ---
+                        from io import BytesIO
+                        if path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                            image_data = BytesIO(response.content)
+                            image = Image.open(image_data)
+                            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                            media_inputs.append(image)
+                            logger.info(f"Added image directly from URL to Gemini inputs: {path}")
+                        else:
+                            # fallback to file save if video
+                            temp_file_ext = os.path.splitext(path)[1] or '.mp4'
+                            temp_file_path = f"temp_media_{uuid.uuid4()}{temp_file_ext}"
+                            with open(temp_file_path, 'wb') as f:
+                                for chunk in response.iter_content(chunk_size=8192):
+                                    if chunk:
+                                        f.write(chunk)
+                            current_media_source = temp_file_path
+                            temp_files.append(temp_file_path)
+                            logger.info(f"Downloaded video temp file for processing: {temp_file_path}")
+
+                    except requests.exceptions.RequestException as e:
+                        logger.error(f"Error downloading media from URL {path}: {e}")
+                        raise
+                    except Exception as e:
+                        logger.error(f"Error handling downloaded media from URL {path}: {e}")
+                        raise
+                else:
+                    current_media_source = path
+                    if not os.path.exists(current_media_source):
+                        raise ValueError(f"Media file not found: {current_media_source}")
+
+                # Read media file based on type - optimized for reels
+                if media_type == 'image' or media_type == 'carousel':
+                    try:
+                        image = Image.open(current_media_source)
+                        # Resize large images for faster processing
+                        if image.size[0] > 1024 or image.size[1] > 1024:
+                            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                    except Exception as e:
+                        logger.error(f"Error opening image {current_media_source}: {e}")
+                        raise
+                elif media_type in ['video', 'reel']:
+                    try:
+                        cap = cv2.VideoCapture(current_media_source)
+                        if not cap.isOpened():
+                            raise ValueError(f"Could not open video file: {current_media_source}")
+
+                        # For reels, get a frame from the middle for better representation
+                        if media_type == 'reel':
+                            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                            middle_frame = total_frames // 2 if total_frames > 0 else 0
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, middle_frame)
+
+                        ret, frame = cap.read()
+                        if not ret:
+                            raise ValueError(f"Could not read frame from {current_media_source}")
+
+                        # Resize frame for faster processing
+                        height, width = frame.shape[:2]
+                        if width > 512 or height > 512:
+                            scale = min(512 / width, 512 / height)
+                            new_width = int(width * scale)
+                            new_height = int(height * scale)
+                            frame = cv2.resize(frame, (new_width, new_height))
+
+                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        media_inputs.append(Image.fromarray(frame_rgb))
+                        cap.release()
+                        logger.info(f"Processed reel frame for caption generation")
+                    except Exception as e:
+                        logger.error(f"Error processing video {current_media_source}: {e}")
+                        raise
+                else:
+                    raise ValueError(f"Unsupported media type: {media_type}")
+            except Exception as e:
+                logger.error(f"Error processing media file {path}: {str(e)}")
+                # Clean up the current temp file if there was an error
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                        logger.info(f"Cleaned up temporary file after processing error: {temp_file_path}")
+                    except Exception as cleanup_error:
+                        logger.warning(f"Failed to clean up temporary file {temp_file_path}: {cleanup_error}")
+                raise
+
+        if not media_inputs:
+            raise ValueError("No media could be processed for caption generation")
+
+        # Optimized prompts for faster generation
+        if media_type == 'reel':
+            base_prompt = f"""
+                Create {num_variants} engaging Instagram Reel captions. Be concise and impactful.
+
+                Requirements:
+                1. Strong hook (first 5 words are crucial)
+                2. 1-2 emojis max
+                3. Include: #Reels #Trending
+                4. Add 1 engaging question
+                5. Keep under 125 characters
+
+                Target: {target_audience or 'Food lovers and foodies'}
+                Tone: {style.replace('_', ' ').title()}
+                """
+        elif media_type == 'carousel':
+            base_prompt = f"""
+                Create {num_variants} Instagram carousel captions for {len(media_inputs)} images.
+
+                Requirements:
+                1. Hook + "Swipe for more →"
+                2. Reference the image journey
+                3. Include #carousel hashtags
+                4. Clear CTA to save/share
+                """
+        else:
+            base_prompt = f"""
+                Create {num_variants} engaging Instagram captions.
+                Focus on authenticity and engagement.
+                """
+
+        # Simplified style prompts for faster processing
+        style_additions = {
+            'high_engagement': "Use trending phrases, add question, strong CTA",
+            'viral_potential': "Trend-focused, shareable, surprise element",
+            'story_style': "Personal narrative, behind-scenes feel",
+            'targeted': f"Target: {target_audience}, Goals: {business_goals}",
+            'custom': custom_prompt or ""
+        }
+
+        prompt = base_prompt + "\n" + style_additions.get(style, style_additions['high_engagement'])
+
+        # Simplified JSON request for faster response
+        prompt += """
+            Return only JSON format:
+            {"captions": [{"text": "caption", "score": 85}, {"text": "caption", "score": 90}]}
+            """
+
+        # Generate with timeout for reels
+        try:
+            start_time = time.time()
+
+            generation_count = max(1, int(num_variants))
+
+            prompt = f"""
+            Generate {generation_count} unique Instagram captions that clearly describe the visual content of this image.
+            Each caption must:
+            1. Mention visible details (colors, food type, setting, etc.)
+            2. Match the mood and tone: {style.replace('_', ' ').title()}
+            3. Target audience: {target_audience or 'General audience'}
+            4. Include 2–3 relevant hashtags.
+            Return only JSON: {{"captions":[{{"text":"..."}}]}}
+            """
+
+            # Use the actual image as context
+            if media_inputs:
+                try:
+                    image_bytes = BytesIO()
+                    media_inputs[0].save(image_bytes, format="JPEG")
+                    image_bytes.seek(0)
+
+                    # ✅ Send image as raw bytes instead of Part (compatible with older SDK)
+                    response = model.generate_content([
+                        {"mime_type": "image/jpeg", "data": image_bytes.read()},
+                        prompt
+                    ])
+                    logger.info("✅ Sent image successfully to Gemini as raw bytes input.")
+                except Exception as e:
+                    logger.error(f"Error while attaching image to Gemini: {e}")
+                    response = model.generate_content([prompt])
+            else:
+                response = model.generate_content([prompt])
+
+            logger.info("Waiting for Gemini caption generation...")
+            response_text = response.text
+
+            # Parse the JSON output safely
+            try:
+                captions_data = json.loads(re.search(r'\{.*\}', response_text, re.DOTALL).group(0))
+            except Exception:
+                captions_data = {"captions": [{"text": response_text.strip()}]}
+
+            # Trim the number of variants exactly as requested
+            items = captions_data.get("captions", [])[:generation_count]
+
+            return {"captions": items}
+
+            generation_time = time.time() - start_time
+            logger.info(f"Caption generation completed in {generation_time:.2f} seconds")
+
+            response_text = response.text
+
+            # Optimized JSON parsing
+            try:
+                # Try direct JSON parsing first
+                if response_text.strip().startswith('{'):
+                    captions_data = json.loads(response_text)
+                else:
+                    # Fallback to regex extraction
+                    json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+                    if json_match:
+                        captions_data = json.loads(json_match.group(0))
+                    else:
+                        raise json.JSONDecodeError("No JSON found", response_text, 0)
+
+                if isinstance(captions_data, dict) and 'captions' in captions_data:
+                    # Add reel-specific hashtags if missing
+                    if media_type == 'reel':
+                        for caption in captions_data['captions']:
+                            if '#Reels' not in caption['text']:
+                                caption['text'] += ' #Reels #Trending'
+
+                    logger.info(f"Generated {len(captions_data['captions'])} captions for {media_type}")
+                    return captions_data
+
+            except json.JSONDecodeError:
+                # Fast fallback for reels
+                if media_type == 'reel':
+                    fallback_captions = [
+                        {"text": f"🔥 {response_text[:100]}... #Reels #Trending", "score": 75},
+                        {"text": f"✨ Don't miss this! {response_text[:80]}... #FoodReel #Viral", "score": 80}
+                    ]
+                    logger.warning("Using fallback captions for reel")
+                    return {'captions': fallback_captions}
+
+                # Original fallback logic for other types
+                captions = []
+                lines = response_text.split('\n')
+                current_caption = []
+                engagement_score = 85
+
+                for line in lines:
+                    line = line.strip()
+                    if line and not line.lower().startswith(('json', '```')):
+                        if re.match(r'^\d+\.', line) or line.startswith('- ') or line.startswith('* '):
+                            if current_caption:
+                                captions.append({
+                                    'text': '\n'.join(current_caption).strip(),
+                                    'engagement_score': min(engagement_score, 100),
+                                    'hashtags': '#carousel #swiperight' if media_type == 'carousel' else
+                                    '#reels #trending' if media_type == 'reel' else '#content'
+                                })
+                                engagement_score += 5
+                            current_caption = [re.sub(r'^\d+\.\s*|^- \s*|^\* \s*', '', line)]
+                        else:
+                            current_caption.append(line)
+
+                if current_caption:
+                    captions.append({
+                        'text': '\n'.join(current_caption).strip(),
+                        'engagement_score': min(engagement_score, 100),
+                        'hashtags': '#carousel #swiperight' if media_type == 'carousel' else
+                        '#reels #trending' if media_type == 'reel' else '#content'
+                    })
+
+                return {'captions': captions[:num_variants] if captions else [{
+                    'text': response_text.strip(),
+                    'engagement_score': 75,
+                    'hashtags': '#carousel' if media_type == 'carousel' else
+                    '#reels' if media_type == 'reel' else '#content'
+                }]}
+
+        except Exception as e:
+            logger.error(f"Error generating captions with Gemini: {e}")
+            raise
+
+    except Exception as e:
+        logger.exception(f"Error in caption generation: {e}")
+        try:
+            self.retry(exc=e)
+        except self.MaxRetriesExceededError:
+            return {'error': f"Failed to generate captions after multiple retries: {str(e)}"}
+    finally:
+        # Clean up all temporary files
+        for temp_file in temp_files:
+            if temp_file and os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                    logger.info(f"Cleaned up temporary file in final cleanup: {temp_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to clean up temporary file {temp_file}: {e}")
+                    continue
+
+*********************************************************************************************
+
+
+        # ===== Send to Gemini =====
+        start_time = time.time()
+        try:
+            if media_inputs:
+                image_bytes = BytesIO()
+                media_inputs[0].save(image_bytes, format="JPEG")
+                image_bytes.seek(0)
+
+                response = model.generate_content([
+                    {"mime_type": "image/jpeg", "data": image_bytes.read()},
+                    prompt
+                ])
+                logger.info("Image successfully sent to Gemini for caption generation.")
+            else:
+                response = model.generate_content([prompt])
+
+            logger.info("Waiting for Gemini response...")
+            response_text = response.text
+
+            # Parse the JSON output safely
+            try:
+                captions_data = json.loads(re.search(r'\{.*\}', response_text, re.DOTALL).group(0))
+            except Exception:
+                captions_data = {"captions": [{"text": response_text.strip()}]}
+
+            items = captions_data.get("captions", [])[:generation_count]
+
+            # Deduplicate captions
+            seen = set()
+            unique_items = []
+            for c in items:
+                txt = c.get("text", "").strip()
+                if txt and txt not in seen:
+                    seen.add(txt)
+                    unique_items.append(c)
+            items = unique_items
+
+            generation_time = time.time() - start_time
+            logger.info(f"✨ Caption generation completed in {generation_time:.2f}s with {len(items)} variants.")
+
+            return {"captions": items}
+
+        except Exception as e:
+            logger.error(f"Error generating captions with Gemini: {e}")
+            raise
+
+    except Exception as e:
+        logger.exception(f"Error in caption generation: {e}")
+        try:
+            self.retry(exc=e)
+        except self.MaxRetriesExceededError:
+            return {'error': f"Failed to generate captions after multiple retries: {str(e)}"}
+    finally:
+        # Clean up all temporary files
+        for temp_file in temp_files:
+            if temp_file and os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                    logger.info(f"Cleaned up temp file: {temp_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to remove {temp_file}: {e}")
+
+********************************************************************************
+
+def generate_captions(self, media_path, media_type, style='high_engagement', custom_prompt=None,
+                      target_audience=None, business_goals=None, num_variants=1):
+    #Generate multiple unique Instagram captions using Gemini API
+
+    if not Config.GEMINI_API_KEY:
+        error_msg = "GEMINI_API_KEY not configured. Cannot generate captions."
+        logger.error(error_msg)
+        raise ValueError(error_msg)
+
+    temp_files = []  # Track temporary files
+    media_inputs = []  # Track loaded images/videos
+
+    try:
+        # Choose Gemini model (optimized for speed)
+        model = genai.GenerativeModel("gemini-2.5-flash")
+
+        # Handle both single and multiple media inputs
+        media_paths = media_path if isinstance(media_path, list) else [media_path]
+
+        for path in media_paths:
+            if not path:
+                raise ValueError(f"Invalid media path: {path}")
+
+            current_media_source = None
+            temp_file_path = None
+
+            try:
+                # Detect if path is a URL (e.g., Cloudinary)
+                is_url = isinstance(path, str) and (path.startswith('http://') or path.startswith('https://'))
+                if is_url:
+                    logger.info(f"Downloading media from URL: {path}")
+                    timeout = 15 if media_type == 'reel' else 30
+                    response = requests.get(path, stream=True, timeout=timeout)
+                    response.raise_for_status()
+
+                    # If it's an image URL
+                    if path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                        image_data = BytesIO(response.content)
+                        image = Image.open(image_data)
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info(f"Added image directly from URL to Gemini inputs: {path}")
+                    else:
+                        # Video fallback: save temporarily
+                        temp_file_ext = os.path.splitext(path)[1] or '.mp4'
+                        temp_file_path = f"temp_media_{uuid.uuid4()}{temp_file_ext}"
+                        with open(temp_file_path, 'wb') as f:
+                            for chunk in response.iter_content(chunk_size=8192):
+                                if chunk:
+                                    f.write(chunk)
+                        current_media_source = temp_file_path
+                        temp_files.append(temp_file_path)
+                        logger.info(f"Downloaded video temp file for processing: {temp_file_path}")
+                else:
+                    current_media_source = path
+                    if not os.path.exists(current_media_source):
+                        raise ValueError(f"Media file not found: {current_media_source}")
+
+                # Handle images / videos
+                if media_type in ['image', 'carousel']:
+                    image = Image.open(current_media_source)
+                    if image.size[0] > 1024 or image.size[1] > 1024:
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                    media_inputs.append(image)
+
+                elif media_type in ['video', 'reel']:
+                    cap = cv2.VideoCapture(current_media_source)
+                    if not cap.isOpened():
+                        raise ValueError(f"Could not open video file: {current_media_source}")
+
+                    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    middle_frame = total_frames // 2 if total_frames > 0 else 0
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, middle_frame)
+                    ret, frame = cap.read()
+                    if not ret:
+                        raise ValueError(f"Could not read frame from {current_media_source}")
+
+                    height, width = frame.shape[:2]
+                    if width > 512 or height > 512:
+                        scale = min(512 / width, 512 / height)
+                        frame = cv2.resize(frame, (int(width * scale), int(height * scale)))
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    media_inputs.append(Image.fromarray(frame_rgb))
+                    cap.release()
+                    logger.info("Extracted reel frame for caption generation")
+
+                else:
+                    raise ValueError(f"Unsupported media type: {media_type}")
+
+            except Exception as e:
+                logger.error(f"Error processing media file {path}: {e}")
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                        logger.info(f"Cleaned up temporary file after error: {temp_file_path}")
+                    except Exception as cleanup_error:
+                        logger.warning(f"Failed to clean up {temp_file_path}: {cleanup_error}")
+                raise
+
+        if not media_inputs:
+            raise ValueError("No media could be processed for caption generation")
+
+        # ===== Prompt construction =====
+        generation_count = max(1, int(num_variants))
+        prompt = f"""
+        Generate {generation_count} DIFFERENT Instagram captions for this {media_type}.
+        Each caption must:
+        1. Be completely unique in wording and focus.
+        2. Mention visible details (colors, food type, setting, etc.).
+        3. Match the mood and tone: {style.replace('_', ' ').title()}.
+        4. Target audience: {target_audience or 'General audience'}.
+        5. Include 2–3 relevant hashtags.
+        Return ONLY valid JSON in this format:
+        {{
+          "captions": [
+            {{"text": "first unique caption"}},
+            {{"text": "second unique caption"}}
+          ]
+        }}
+        """
+
+        # ===== Send to Gemini =====
+        start_time = time.time()
+        try:
+            if media_inputs:
+                image_bytes = BytesIO()
+                media_inputs[0].save(image_bytes, format="JPEG")
+                image_bytes.seek(0)
+
+                response = model.generate_content([
+                    {"mime_type": "image/jpeg", "data": image_bytes.read()},
+                    prompt
+                ])
+                logger.info("Image successfully sent to Gemini for caption generation.")
+            else:
+                response = model.generate_content([prompt])
+
+            logger.info("Waiting for Gemini response...")
+            response_text = response.text
+
+            # Parse the JSON output safely
+            try:
+                captions_data = json.loads(re.search(r'\{.*\}', response_text, re.DOTALL).group(0))
+            except Exception:
+                captions_data = {"captions": [{"text": response_text.strip()}]}
+
+            items = captions_data.get("captions", [])[:generation_count]
+
+            # Deduplicate captions
+            seen = set()
+            unique_items = []
+            for c in items:
+                txt = c.get("text", "").strip()
+                if txt and txt not in seen:
+                    seen.add(txt)
+                    unique_items.append(c)
+            items = unique_items
+
+            generation_time = time.time() - start_time
+            logger.info(f"✨ Caption generation completed in {generation_time:.2f}s with {len(items)} variants.")
+
+            return {"captions": items}
+
+        except Exception as e:
+            logger.error(f"Error generating captions with Gemini: {e}")
+            raise
+
+    except Exception as e:
+        logger.exception(f"Error in caption generation: {e}")
+        try:
+            self.retry(exc=e)
+        except self.MaxRetriesExceededError:
+            return {'error': f"Failed to generate captions after multiple retries: {str(e)}"}
+    finally:
+        # Clean up all temporary files
+        for temp_file in temp_files:
+            if temp_file and os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                    logger.info(f"Cleaned up temp file: {temp_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to remove {temp_file}: {e}")
+
+**************************************************************************
+gemini 1.5 flash
+
+def generate_captions(
+    self,
+    media_path,
+    media_type,
+    style="high_engagement",
+    custom_prompt=None,
+    target_audience=None,
+    business_goals=None,
+    num_variants=3,
+):
+    """Generate multiple unique Instagram captions using Gemini (image/video/carousel safe)."""
+
+    # --- Preconditions ---
+    if not Config.GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY not configured. Cannot generate captions.")
+
+    # ✅ Use a vision-capable Gemini model
+    model = genai.GenerativeModel("gemini-1.5-flash")
+
+    temp_files = []
+    media_inputs = []
+
+    try:
+        # Handle both single & multiple inputs
+        media_paths = media_path if isinstance(media_path, list) else [media_path]
+
+        for path in media_paths:
+            if not path:
+                continue
+
+            is_url = isinstance(path, str) and path.startswith(("http://", "https://"))
+            temp_file_path = None
+
+            try:
+                if is_url:
+                    logger.info(f"🌐 Downloading media from URL: {path}")
+                    response = requests.get(path, timeout=40)
+                    response.raise_for_status()
+
+                    # 🔹 If it's an image URL (Cloudinary images)
+                    if any(path.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")):
+                        image = Image.open(BytesIO(response.content)).convert("RGB")
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info("✅ Image downloaded and prepared for Gemini.")
+
+                    # 🔹 If it's a video URL (Cloudinary videos)
+                    elif any(path.lower().endswith(ext) for ext in (".mp4", ".mov", ".avi", ".mkv")):
+                        temp_file_ext = os.path.splitext(path)[1] or ".mp4"
+                        temp_file_path = f"temp_media_{uuid.uuid4()}{temp_file_ext}"
+                        with open(temp_file_path, "wb") as f:
+                            f.write(response.content)
+                        temp_files.append(temp_file_path)
+
+                        cap = cv2.VideoCapture(temp_file_path)
+                        if not cap.isOpened():
+                            raise ValueError(f"Could not open video file: {temp_file_path}")
+
+                        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, total_frames // 2)
+                        ret, frame = cap.read()
+                        cap.release()
+
+                        if not ret:
+                            raise ValueError(f"Could not extract frame from {temp_file_path}")
+
+                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        image = Image.fromarray(frame_rgb)
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info("🎞️ Extracted frame from video for caption generation.")
+
+                    # 🔹 Cloudinary sometimes omits file extensions (fallback)
+                    else:
+                        image = Image.open(BytesIO(response.content)).convert("RGB")
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info("✅ Fallback: Treated unknown URL as image.")
+
+                else:
+                    # Local file handling
+                    if not os.path.exists(path):
+                        raise FileNotFoundError(f"Media file not found: {path}")
+
+                    if media_type in ("image", "carousel"):
+                        image = Image.open(path).convert("RGB")
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+
+                    elif media_type in ("video", "reel"):
+                        cap = cv2.VideoCapture(path)
+                        if not cap.isOpened():
+                            raise ValueError(f"Could not open video file: {path}")
+
+                        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, total_frames // 2)
+                        ret, frame = cap.read()
+                        cap.release()
+
+                        if not ret:
+                            raise ValueError(f"Could not read frame from {path}")
+
+                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        image = Image.fromarray(frame_rgb)
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info("🎬 Extracted mid-frame from local video.")
+
+                    else:
+                        raise ValueError(f"Unsupported media type: {media_type}")
+
+            except Exception as e:
+                logger.error(f"⚠️ Error processing media '{path}': {e}")
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                        logger.info(f"🧹 Removed temp file after failure: {temp_file_path}")
+                    except Exception as ce:
+                        logger.warning(f"Failed to remove temp file {temp_file_path}: {ce}")
+                raise
+
+        if not media_inputs:
+            raise ValueError("❌ No media available to generate captions from.")
+
+        # --- Build Prompt ---
+        generation_count = max(1, int(num_variants))
+        base_style = style.replace("_", " ").title()
+
+        prompt = f"""
+        Generate {generation_count} engaging Instagram captions for this {media_type}.
+        Each caption must:
+        - Mention visible elements (colors, food, mood, setting, etc.)
+        - Match tone: {base_style}
+        - Target audience: {target_audience or 'General audience'}
+        - Include 2–3 relevant hashtags
+        Return valid JSON ONLY:
+        {{
+          "captions": [
+            {{"text": "first caption"}},
+            {{"text": "second caption"}}
+          ]
+        }}
+        """
+
+        # --- Send image to Gemini ---
+        buffer = BytesIO()
+        media_inputs[0].save(buffer, format="JPEG")
+        buffer.seek(0)
+        image_bytes = buffer.read()
+        logger.info(f"🚀 Sending {len(image_bytes)} bytes to Gemini for caption generation...")
+
+        start_time = time.time()
+
+        # ✅ Proper multimodal request
+        response = model.generate_content(
+            [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"mime_type": "image/jpeg", "data": image_bytes},
+                        {"text": prompt},
+                    ],
+                }
+            ],
+            request_options={"timeout": 90},  # increased timeout
+        )
+
+        raw_text = (response.text or "").strip()
+        logger.info("✅ Gemini response received successfully.")
+
+        # --- Parse JSON safely ---
+        try:
+            match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+            data = json.loads(match.group(0)) if match else {"captions": [{"text": raw_text}]}
+        except Exception:
+            data = {"captions": [{"text": raw_text}]}
+
+        # --- Deduplicate captions ---
+        seen, unique = set(), []
+        for item in data.get("captions", [])[:generation_count]:
+            txt = (item.get("text") or "").strip()
+            if txt and txt not in seen:
+                seen.add(txt)
+                unique.append({"text": txt})
+
+        elapsed = time.time() - start_time
+        logger.info(f"✨ Caption generation completed in {elapsed:.2f}s with {len(unique)} variants.")
+        return {"captions": unique}
+
+    except Exception as e:
+        logger.exception(f"❌ Error during caption generation: {e}")
+        return {"error": str(e)}
+
+    finally:
+        # Cleanup temp files
+        for f in temp_files:
+            try:
+                if os.path.exists(f):
+                    os.remove(f)
+                    logger.info(f"🧹 Cleaned up temp file: {f}")
+            except Exception as ce:
+                logger.warning(f"⚠️ Could not remove temp file {f}: {ce}")
+
+************************************************************************************
+
+WITHOUT USING CLOUDINARY
+
+def generate_captions(self, media_path, media_type, style='high_engagement', custom_prompt=None,
+                      target_audience=None, business_goals=None, num_variants=1):
+    #Generate multiple unique Instagram captions using Gemini API
+
+    if not Config.GEMINI_API_KEY:
+        error_msg = "GEMINI_API_KEY not configured. Cannot generate captions."
+        logger.error(error_msg)
+        raise ValueError(error_msg)
+
+    temp_files = []  # Track temporary files
+    media_inputs = []  # Track loaded images/videos
+
+    try:
+        # Choose Gemini model (optimized for speed)
+        model = genai.GenerativeModel("gemini-2.5-flash")
+
+        # Handle both single and multiple media inputs
+        media_paths = media_path if isinstance(media_path, list) else [media_path]
+
+        for path in media_paths:
+            if not path:
+                raise ValueError(f"Invalid media path: {path}")
+
+            current_media_source = None
+            temp_file_path = None
+
+            try:
+                # Detect if path is a URL (e.g., Cloudinary)
+                is_url = isinstance(path, str) and (path.startswith('http://') or path.startswith('https://'))
+                if is_url:
+                    logger.info(f"Downloading media from URL: {path}")
+                    timeout = 15 if media_type == 'reel' else 30
+                    response = requests.get(path, stream=True, timeout=timeout)
+                    response.raise_for_status()
+
+                    # If it's an image URL
+                    if path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                        image_data = BytesIO(response.content)
+                        image = Image.open(image_data)
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        media_inputs.append(image)
+                        logger.info(f"Added image directly from URL to Gemini inputs: {path}")
+                    else:
+                        # Video fallback: save temporarily
+                        temp_file_ext = os.path.splitext(path)[1] or '.mp4'
+                        temp_file_path = f"temp_media_{uuid.uuid4()}{temp_file_ext}"
+                        with open(temp_file_path, 'wb') as f:
+                            for chunk in response.iter_content(chunk_size=8192):
+                                if chunk:
+                                    f.write(chunk)
+                        current_media_source = temp_file_path
+                        temp_files.append(temp_file_path)
+                        logger.info(f"Downloaded video temp file for processing: {temp_file_path}")
+                else:
+                    current_media_source = path
+                    if not os.path.exists(current_media_source):
+                        raise ValueError(f"Media file not found: {current_media_source}")
+
+                # Handle images / videos
+                if media_type in ['image', 'carousel']:
+                    image = Image.open(current_media_source)
+                    if image.size[0] > 1024 or image.size[1] > 1024:
+                        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                    media_inputs.append(image)
+
+                elif media_type in ['video', 'reel']:
+                    cap = cv2.VideoCapture(current_media_source)
+                    if not cap.isOpened():
+                        raise ValueError(f"Could not open video file: {current_media_source}")
+
+                    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    middle_frame = total_frames // 2 if total_frames > 0 else 0
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, middle_frame)
+                    ret, frame = cap.read()
+                    if not ret:
+                        raise ValueError(f"Could not read frame from {current_media_source}")
+
+                    height, width = frame.shape[:2]
+                    if width > 512 or height > 512:
+                        scale = min(512 / width, 512 / height)
+                        frame = cv2.resize(frame, (int(width * scale), int(height * scale)))
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    media_inputs.append(Image.fromarray(frame_rgb))
+                    cap.release()
+                    logger.info("Extracted reel frame for caption generation")
+
+                else:
+                    raise ValueError(f"Unsupported media type: {media_type}")
+
+            except Exception as e:
+                logger.error(f"Error processing media file {path}: {e}")
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                        logger.info(f"Cleaned up temporary file after error: {temp_file_path}")
+                    except Exception as cleanup_error:
+                        logger.warning(f"Failed to clean up {temp_file_path}: {cleanup_error}")
+                raise
+
+        if not media_inputs:
+            raise ValueError("No media could be processed for caption generation")
+
+        # ===== Prompt construction =====
+        generation_count = max(1, int(num_variants))
+        prompt = f"""
+        Generate {generation_count} DIFFERENT Instagram captions for this {media_type}.
+        Each caption must:
+        1. Be completely unique in wording and focus.
+        2. Mention visible details (colors, food type, setting, etc.).
+        3. Match the mood and tone: {style.replace('_', ' ').title()}.
+        4. Target audience: {target_audience or 'General audience'}.
+        5. Include 2–3 relevant hashtags.
+        Return ONLY valid JSON in this format:
+        {{
+          "captions": [
+            {{"text": "first unique caption"}},
+            {{"text": "second unique caption"}}
+          ]
+        }}
+        """
+
+        # ===== Send to Gemini =====
+        start_time = time.time()
+        try:
+            if media_inputs:
+                image_bytes = BytesIO()
+                media_inputs[0].save(image_bytes, format="JPEG")
+                image_bytes.seek(0)
+
+                response = model.generate_content([
+                    {"mime_type": "image/jpeg", "data": image_bytes.read()},
+                    prompt
+                ])
+                logger.info("Image successfully sent to Gemini for caption generation.")
+            else:
+                response = model.generate_content([prompt])
+
+            logger.info("Waiting for Gemini response...")
+            response_text = response.text
+
+            # Parse the JSON output safely
+            try:
+                captions_data = json.loads(re.search(r'\{.*\}', response_text, re.DOTALL).group(0))
+            except Exception:
+                captions_data = {"captions": [{"text": response_text.strip()}]}
+
+            items = captions_data.get("captions", [])[:generation_count]
+
+            # Deduplicate captions
+            seen = set()
+            unique_items = []
+            for c in items:
+                txt = c.get("text", "").strip()
+                if txt and txt not in seen:
+                    seen.add(txt)
+                    unique_items.append(c)
+            items = unique_items
+
+            generation_time = time.time() - start_time
+            logger.info(f"✨ Caption generation completed in {generation_time:.2f}s with {len(items)} variants.")
+
+            return {"captions": items}
+
+        except Exception as e:
+            logger.error(f"Error generating captions with Gemini: {e}")
+            raise
+
+    except Exception as e:
+        logger.exception(f"Error in caption generation: {e}")
+        try:
+            self.retry(exc=e)
+        except self.MaxRetriesExceededError:
+            return {'error': f"Failed to generate captions after multiple retries: {str(e)}"}
+    finally:
+        # Clean up all temporary files
+        for temp_file in temp_files:
+            if temp_file and os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                    logger.info(f"Cleaned up temp file: {temp_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to remove {temp_file}: {e}")
+
+
+
+
+
+*****************************************************************************************
+MAIN.PY 1704
+
+
+
+async def generate_post_captions(request: CaptionGenerateRequest):
+    """Enhanced caption generation with detailed options"""
+    try:
+        logger.info(f"Generating captions for media: {request.media_path}")
+
+        # Ensure media_path is a proper list of strings
+        media_paths = request.media_path
+        if isinstance(media_paths, str):
+            try:
+                media_paths = json.loads(media_paths) if media_paths.startswith("[") else [media_paths]
+            except Exception:
+                media_paths = [media_paths]
+
+        media_paths = [p for p in media_paths if isinstance(p, str) and p.strip()]
+        if not media_paths:
+            raise HTTPException(status_code=400, detail="No valid media paths provided")
+
+        # 🔧 Convert '/uploads/...' to absolute local OS paths
+        media_paths = [_resolve_local_path(p) for p in media_paths]
+        logger.info(f"Resolved media paths for caption generation: {media_paths}")
+
+        # Build enhanced custom prompt if not provided
+        enhanced_prompt = request.custom_prompt
+        if not enhanced_prompt and request.style != 'custom':
+            enhanced_prompt = f"""
+            Target Audience: {request.target_audience or 'General audience'}
+            Business Goals: {request.business_goals or 'Increase engagement'}
+            Content Tone: {request.content_tone or 'Friendly & Casual'}
+            Hashtag Strategy: {request.hashtag_preference or 'Medium (10-15 hashtags)'}
+            Call-to-Action: {'Yes' if request.include_cta else 'No'}
+            {f'CTA Type: {request.cta_type}' if request.include_cta else ''}
+            {f'Custom CTA: {request.custom_cta}' if request.include_cta and request.custom_cta else ''}
+            Engagement Questions: {'Yes' if request.include_questions else 'No'}
+            Post Timing: {request.post_timing or 'Regular Day'}
+            {f'Location: {request.location_context}' if request.location_context else ''}
+            Seasonal Context: {request.seasonal_context or 'Current Season'}
+            {f'Brand Voice: {request.brand_voice}' if request.brand_voice else ''}
+
+            Create captions that:
+            1. Hook the audience in the first line
+            2. Include relevant emojis naturally based on content tone
+            3. Add appropriate call-to-action elements
+            4. Use hashtag strategy as specified
+            5. Encourage engagement through questions if requested
+            6. Match the target audience's interests and language
+            7. Align with the business goals
+            8. Reflect the brand voice if provided
+            """
+
+        try:
+            # Call the Celery task to generate captions with enhanced prompt
+            timeout_seconds = 180 if request.num_variants == 1 else 300
+
+            task = generate_captions.delay(
+                media_paths,
+                request.media_type,
+                request.style,
+                enhanced_prompt,
+                request.target_audience,
+                request.business_goals,
+                request.num_variants
+            )
+
+            result = task.get(timeout=timeout_seconds)
+            logger.info(f"✅ Caption generation task completed successfully. Result length: {len(str(result))}")
+
+            if not result:
+                raise ValueError("Empty result from caption generation task")
+
+            if 'error' in result:
+                raise ValueError(f"Error in caption generation: {result['error']}")
+
+            if not result.get('captions'):
+                raise ValueError("No captions were generated")
+
+            return {
+                "captions": result.get('captions', []),
+                "enhanced_features": True,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+        except Exception as task_error:
+            logger.error(f"Task execution error: {task_error}")
+
+            try:
+                import google.generativeai as genai, json
+                from PIL import Image
+                from config import Config
+
+                genai.configure(api_key=Config.GEMINI_API_KEY)
+
+                quick_model = genai.GenerativeModel(
+                    model_name="gemini-2.5-flash",
+                    generation_config={
+                        "temperature": 0.8,
+                        "max_output_tokens": 180,
+                        "response_mime_type": "application/json",
+                    }
+                )
+
+                # Provide enhanced fallback captions based on request parameters
+                quick_prompt = f"""
+                        Write EXACTLY {request.num_variants} short Instagram captions grounded in this image.
+                        Each caption must explicitly mention a visible detail (e.g., rainbow sprinkles, chocolate glaze),
+                        be 80–140 chars, use 1–2 relevant emojis, and at most 3 specific hashtags.
+                        Return ONLY: {{"captions":[{{"text":"..."}}]}}
+                        """
+
+                first_path = _resolve_local_path(media_paths[0])
+                img = Image.open(first_path).convert("RGB")
+                quick_resp = quick_model.generate_content([img, quick_prompt])
+                quick = json.loads(quick_resp.text)
+
+                items = quick.get("captions", [])
+                if len(items) > request.num_variants:
+                    items = items[:request.num_variants]
+                elif len(items) < request.num_variants and items:
+                    while len(items) < request.num_variants:
+                        items.append({"text": items[-1]["text"]})
+
+                cta_text = ""
+                if request.include_cta:
+                    if request.cta_type == "Like & Share":
+                        cta_text = "Double tap if you agree and share with someone who needs to see this! 💫"
+                    elif request.cta_type == "Visit Website":
+                        cta_text = "Check out our website for more amazing content! 🌐"
+                    elif request.cta_type == "Order Now":
+                        cta_text = "Order now and experience the difference! 🛒"
+                    elif request.cta_type == "Follow for More":
+                        cta_text = "Follow us for more amazing content like this! ➡️"
+                    elif request.cta_type == "Save Post":
+                        cta_text = "Save this post for later reference! 📌"
+                    elif request.cta_type == "Comment Below":
+                        cta_text = "Drop your thoughts in the comments below! 💬"
+                    elif request.cta_type == "Tag Friends":
+                        cta_text = "Tag your friends who need to see this! 👥"
+                    elif request.custom_cta:
+                        cta_text = request.custom_cta
+
+                question_text = "What's your take on this? 🤔" if request.include_questions else ""
+                hashtags = "#donuts #sprinkles #dessert #foodie"
+
+                # Append CTA + questions + hashtags to AI captions
+                for item in items:
+                    item["text"] = f"{item['text']} {question_text} {cta_text} {hashtags}"
+
+                return {
+                    "captions": items,
+                    "fallback": "direct-ai",
+                    "enhanced_features": True,
+                    "warning": "Generated enhanced fallback captions due to processing error",
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }
+
+            except Exception as fast_fallback_error:
+                logger.error(f"Quick AI fallback failed: {fast_fallback_error}")
+                # ✅ Final static fallback (generic caption)
+                base_text = (
+                    f"Capturing moments that tell stories. "
+                    f"Perfect for {request.target_audience or 'everyone'}! "
+                    f"{'💫' if request.include_cta else ''} "
+                    f"{'#creative #content #socialmedia'}"
+                )
+                items = [{"text": base_text.strip()} for _ in range(max(1, request.num_variants))]
+                return {
+                    "captions": items,
+                    "fallback": "static",
+                    "enhanced_features": True,
+                    "warning": "Returned static fallback because both Celery and AI quick fallback failed.",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+
+    except Exception as e:
+        logger.error(f"Caption generation error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Caption generation failed: {str(e)}")
+
+
+
+************************************************************************************
+MAIN.PY 1434
+
+
+async def create_post(post_data: PostCreate, background_tasks: BackgroundTasks, session_id: str = Query(...), db: Session = Depends(get_db)):
+    """Create and schedule a new post with IST timezone support"""
+    try:
+        # Verify session first
+        if not mongodb.verify_session(session_id):
+            raise HTTPException(status_code=401, detail="Invalid or expired session")
+
+        session = mongodb.get_session(session_id)
+        user_id = session["user_id"]
+
+        IST = pytz.timezone('Asia/Kolkata')
+
+        logger.info(f"Creating post: {post_data.media_type} for {post_data.platform}")
+
+        # Parse scheduled time and handle IST timezone
+        try:
+            # Parse the incoming datetime
+            scheduled_datetime = datetime.fromisoformat(post_data.scheduled_time.replace('Z', '+00:00'))
+
+            # If timezone info is missing, assume IST and convert to UTC
+            if scheduled_datetime.tzinfo is None:
+                scheduled_datetime = IST.localize(scheduled_datetime)
+                scheduled_datetime = scheduled_datetime.astimezone(timezone.utc)
+            elif scheduled_datetime.tzinfo != timezone.utc:
+                # Convert to UTC if not already
+                scheduled_datetime = scheduled_datetime.astimezone(timezone.utc)
+
+            logger.info(f"Scheduled time (UTC): {scheduled_datetime}")
+        except ValueError as ve:
+            logger.error(f"Invalid datetime format: {post_data.scheduled_time}")
+            raise HTTPException(status_code=400, detail=f"Invalid datetime format: {ve}")
+
+        # Check if scheduled time is in the future (allow up to 5 minutes in the past for immediate posting)
+        current_time = datetime.now(timezone.utc)
+        time_diff = (scheduled_datetime - current_time).total_seconds()
+
+        if time_diff < -300:  # More than 5 minutes in the past
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot schedule posts in the past. Please select a future time."
+            )
+
+        # Determine platforms to post to
+        platforms = []
+        platform_display = post_data.platform
+        if post_data.platform == "Both":
+            platforms = ["Instagram", "Facebook"]
+            platform_display = "Both"
+        else:
+            platforms = [post_data.platform]
+
+        created_posts = []
+
+        # Create a post record for each platform
+        for target_platform in platforms:
+            is_facebook = target_platform == "Facebook"
+
+            # Create post record
+            post_record = ScheduledPost(
+                media_urls=post_data.media_urls,
+                media_type=post_data.media_type,
+                caption=post_data.caption,
+                scheduled_time=scheduled_datetime,
+                username=post_data.username,
+                status='scheduled',
+                cloudinary_public_ids=post_data.cloudinary_public_ids,
+                is_facebook=is_facebook,
+                platforms=platform_display
+            )
+
+            db.add(post_record)
+            db.commit()
+            db.refresh(post_record)
+
+            # Schedule the posting task
+            task = schedule_instagram_post.delay(
+                media_url=post_data.media_urls,
+                media_type=post_data.media_type,
+                caption=post_data.caption,
+                scheduled_time_str=scheduled_datetime.isoformat(),
+                username=post_data.username,
+                cloudinary_public_id=post_data.cloudinary_public_ids,
+                is_facebook=is_facebook
+            )
+
+            # Update post record with task ID
+            post_record.celery_task_id = task.id
+            db.commit()
+
+            created_posts.append(post_record.to_dict())
+            logger.info(f"Created post {post_record.id} for {target_platform} with task {task.id}")
+
+        # Determine message based on immediate posting or scheduling
+        if post_data.immediate or time_diff <= 60:  # If immediate or within 1 minute
+            message = f"Post(s) published immediately to {platform_display}!"
+            notification_message = f"Your post has been published to {platform_display}"
+            notification_type = "success"
+        else:
+            scheduled_time_ist = scheduled_datetime.astimezone(IST).strftime('%B %d, %Y at %I:%M %p IST')
+            message = f"Post(s) scheduled successfully for {platform_display}"
+            notification_message = f"Post scheduled for {scheduled_time_ist} on {platform_display}"
+            notification_type = "success"
+
+        # Create notification for the user
+        try:
+            create_user_notification(user_id, notification_type, notification_message)
+        except Exception as e:
+            logger.error(f"Failed to create notification: {e}")
+            # Don't fail the post creation if notification fails
+
+        return {
+            "message": message,
+            "posts": created_posts,
+            "total_posts": len(created_posts),
+            "scheduled_time_ist": scheduled_datetime.astimezone(IST).strftime('%Y-%m-%d %I:%M %p IST'),
+            "immediate": post_data.immediate or time_diff <= 60,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating post: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+
+***********************************************************************************************************************
+MAIN.PY
+1835...
+GENERATE CAPTIONS CORRECTLY
+
+@app.post("/api/generate-captions")
+async def generate_post_captions(request: CaptionGenerateRequest):
+    """Enhanced caption generation with direct file access"""
+    try:
+        logger.info(f"Generating captions for media: {request.media_path}")
+
+        # Ensure media_path is a proper list of strings
+        media_paths = request.media_path
+        if isinstance(media_paths, str):
+            try:
+                media_paths = json.loads(media_paths) if media_paths.startswith("[") else [media_paths]
+            except Exception:
+                media_paths = [media_paths]
+
+        media_paths = [p for p in media_paths if isinstance(p, str) and p.strip()]
+        if not media_paths:
+            raise HTTPException(status_code=400, detail="No valid media paths provided")
+
+        # 🔧 Convert '/uploads/...' to absolute local OS paths
+        resolved_paths = []
+        for p in media_paths:
+            # Remove leading slash if present
+            clean_path = p.lstrip('/')
+
+            # If it's already an absolute path, use it
+            if os.path.isabs(clean_path):
+                resolved_paths.append(clean_path)
+            else:
+                # Build absolute path from BASE_DIR
+                abs_path = str(BASE_DIR / clean_path)
+                resolved_paths.append(abs_path)
+
+        logger.info(f"Resolved media paths for caption generation: {resolved_paths}")
+
+        # Verify files exist
+        missing_files = [p for p in resolved_paths if not os.path.exists(p)]
+        if missing_files:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Media files not found: {missing_files}"
+            )
+
+        # Build enhanced custom prompt
+        enhanced_prompt = request.custom_prompt
+        if not enhanced_prompt and request.style != 'custom':
+            enhanced_prompt = f"""
+            Target Audience: {request.target_audience or 'General audience'}
+            Business Goals: {request.business_goals or 'Increase engagement'}
+            Content Tone: {request.content_tone or 'Friendly & Casual'}
+            Hashtag Strategy: {request.hashtag_preference or 'Medium (10-15 hashtags)'}
+            Call-to-Action: {'Yes' if request.include_cta else 'No'}
+            {f'CTA Type: {request.cta_type}' if request.include_cta else ''}
+            {f'Custom CTA: {request.custom_cta}' if request.include_cta and request.custom_cta else ''}
+            Engagement Questions: {'Yes' if request.include_questions else 'No'}
+            Post Timing: {request.post_timing or 'Regular Day'}
+            {f'Location: {request.location_context}' if request.location_context else ''}
+            Seasonal Context: {request.seasonal_context or 'Current Season'}
+            {f'Brand Voice: {request.brand_voice}' if request.brand_voice else ''}
+
+            Create captions that:
+            1. Hook the audience in the first line
+            2. Include relevant emojis naturally based on content tone
+            3. Add appropriate call-to-action elements
+            4. Use hashtag strategy as specified
+            5. Encourage engagement through questions if requested
+            6. Match the target audience's interests and language
+            7. Align with the business goals
+            8. Reflect the brand voice if provided
+            """
+
+        try:
+            # ✅ DIRECT GENERATION - No Celery, immediate response
+            result = await generate_captions_direct(
+                media_paths=resolved_paths,
+                media_type=request.media_type,
+                style=request.style,
+                custom_prompt=enhanced_prompt,
+                num_variants=request.num_variants,
+                include_cta=request.include_cta,
+                cta_type=request.cta_type,
+                custom_cta=request.custom_cta,
+                include_questions=request.include_questions
+            )
+
+            logger.info(f"Caption generation completed successfully")
+
+            return {
+                "captions": result.get('captions', []),
+                "enhanced_features": True,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+        except Exception as gen_error:
+            logger.error(f"Caption generation error: {gen_error}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Caption generation failed: {str(gen_error)}"
+            )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Caption generation error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Caption generation failed: {str(e)}")
+
+
+async def generate_captions_direct(
+        media_paths: List[str],
+        media_type: str,
+        style: str,
+        custom_prompt: str,
+        num_variants: int = 3,
+        include_cta: bool = False,
+        cta_type: str = None,
+        custom_cta: str = None,
+        include_questions: bool = False
+) -> Dict[str, Any]:
+    """
+    Generate captions directly using Gemini API without Celery
+    Reads local files immediately for fast response
+    """
+    try:
+        import google.generativeai as genai
+        from PIL import Image
+
+        # Configure Gemini
+        genai.configure(api_key=Config.GEMINI_API_KEY)
+
+        # Use faster model with optimized settings
+        model = genai.GenerativeModel(
+            model_name="gemini-2.0-flash-exp",
+            generation_config={
+                "temperature": 0.8,
+                "max_output_tokens": 800,
+                "response_mime_type": "application/json",
+            }
+        )
+
+        # Load media files directly
+        media_inputs = []
+        for path in media_paths:
+            if media_type in ['image', 'carousel']:
+                img = Image.open(path)
+                # Resize for faster processing
+                if img.size[0] > 1024 or img.size[1] > 1024:
+                    img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                media_inputs.append(img)
+            elif media_type in ['video', 'reel']:
+                # Extract middle frame from video
+                cap = cv2.VideoCapture(path)
+                if not cap.isOpened():
+                    raise ValueError(f"Could not open video: {path}")
+
+                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                middle_frame = total_frames // 2 if total_frames > 0 else 0
+                cap.set(cv2.CAP_PROP_POS_FRAMES, middle_frame)
+                ret, frame = cap.read()
+                if not ret:
+                    raise ValueError(f"Could not read frame from video: {path}")
+
+                # Resize frame
+                height, width = frame.shape[:2]
+                if width > 512 or height > 512:
+                    scale = min(512 / width, 512 / height)
+                    frame = cv2.resize(frame, (int(width * scale), int(height * scale)))
+
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                media_inputs.append(Image.fromarray(frame_rgb))
+                cap.release()
+
+        if not media_inputs:
+            raise ValueError("No media could be loaded")
+
+        # Build comprehensive prompt
+        prompt = f"""
+        Generate {num_variants} COMPLETELY DIFFERENT Instagram captions for this {media_type}.
+
+        CRITICAL: Analyze the image/video content carefully and mention SPECIFIC visible details like:
+        - Colors, objects, people, settings
+        - Food items, decorations, atmosphere (if applicable)
+        - Emotions, actions, or mood conveyed
+
+        Style: {style.replace('_', ' ').title()}
+        {custom_prompt if custom_prompt else ''}
+
+        Each caption MUST:
+        1. Start with a strong hook based on what you SEE in the content
+        2. Reference at least 2-3 specific visual elements from the image/video
+        3. Be unique in wording, tone, and focus
+        4. Include 2-3 relevant emojis naturally placed
+        5. Add 8-12 relevant hashtags at the end
+        6. Be 80-150 characters (excluding hashtags)
+
+        Return ONLY valid JSON:
+        {{
+          "captions": [
+            {{"text": "first caption with specific details about what's visible"}},
+            {{"text": "second completely different caption mentioning different visual elements"}},
+            {{"text": "third unique caption with another perspective on the content"}}
+          ]
+        }}
+        """
+
+        # Generate captions
+        logger.info("Sending request to Gemini API...")
+        response = model.generate_content([media_inputs[0], prompt])
+
+        # Parse response
+        response_text = response.text
+        logger.info(f"Received response from Gemini: {response_text[:200]}...")
+
+        # Extract JSON
+        json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+        if not json_match:
+            raise ValueError("Gemini did not return valid JSON")
+
+        result = json.loads(json_match.group(0))
+        captions = result.get("captions", [])
+
+        # Ensure we have the right number of captions
+        while len(captions) < num_variants:
+            captions.append({"text": captions[-1]["text"] if captions else "Check out this amazing content! 🌟"})
+
+        captions = captions[:num_variants]
+
+        # Add CTA and questions if requested
+        for caption in captions:
+            additional_text = ""
+
+            if include_questions:
+                additional_text += " What's your take on this? 🤔"
+
+            if include_cta:
+                if custom_cta:
+                    additional_text += f" {custom_cta}"
+                elif cta_type == "Like & Share":
+                    additional_text += " Double tap if you agree and share with someone who needs this! 💫"
+                elif cta_type == "Visit Website":
+                    additional_text += " Check out our website for more! 🌐"
+                elif cta_type == "Order Now":
+                    additional_text += " Order now and experience the difference! 🛒"
+                elif cta_type == "Follow for More":
+                    additional_text += " Follow us for more content like this! ➡️"
+                elif cta_type == "Save Post":
+                    additional_text += " Save this for later! 📌"
+                elif cta_type == "Comment Below":
+                    additional_text += " Drop your thoughts below! 💬"
+                elif cta_type == "Tag Friends":
+                    additional_text += " Tag your friends! 👥"
+
+            if additional_text:
+                caption["text"] += additional_text
+
+        logger.info(f"✅ Generated {len(captions)} captions successfully")
+        return {"captions": captions}
+
+    except Exception as e:
+        logger.error(f"Error in direct caption generation: {e}", exc_info=True)
+        # Return fallback captions
+        fallback_captions = []
+        for i in range(num_variants):
+            fallback_captions.append({
+                "text": f"Capturing moments that matter! ✨ Share your thoughts below! 💭 #content #creative #inspiration #socialmedia"
+            })
+        return {"captions": fallback_captions}
+
+*********************************************************************************************************
+
+MAIN.PY (CREATE_POST) 1506
+
+async def create_post(post_data: PostCreate, background_tasks: BackgroundTasks, session_id: str = Query(...),
+                      db: Session = Depends(get_db)):
+    """Create and schedule/post immediately with IST timezone support"""
+    try:
+        # ✅ Step 1: Verify session
+        if not mongodb.verify_session(session_id):
+            raise HTTPException(status_code=401, detail="Invalid or expired session")
+
+        session = mongodb.get_session(session_id)
+        user_id = session["user_id"]
+
+        IST = pytz.timezone('Asia/Kolkata')
+        logger.info(f"Creating post: {post_data.media_type} for {post_data.platform}, immediate={post_data.immediate}")
+
+        # ✅ Step 2: Convert local media paths to Cloudinary URLs before posting
+        processed_media_urls = []
+        processed_cloudinary_ids = []
+
+        for media_url in post_data.media_urls:
+            try:
+                if media_url.startswith("/uploads/") or media_url.startswith("uploads/"):
+                    local_path = os.path.join(os.getcwd(), media_url.lstrip("/"))
+                    if not os.path.exists(local_path):
+                        raise FileNotFoundError(f"Media not found: {local_path}")
+
+                    # Upload to Cloudinary (choose type dynamically)
+                    resource_type = "video" if post_data.media_type in ["video", "reel"] else "image"
+                    upload_result = cloudinary.uploader.upload(
+                        local_path,
+                        resource_type=resource_type,
+                        folder="instagram_posts"
+                    )
+
+                    secure_url = upload_result.get("secure_url")
+                    public_id = upload_result.get("public_id")
+
+                    if not secure_url:
+                        raise ValueError(f"Upload failed for {local_path}")
+
+                    processed_media_urls.append(secure_url)
+                    processed_cloudinary_ids.append(public_id)
+                    logger.info(f"Uploaded to Cloudinary: {secure_url}")
+                else:
+                    # Already a public URL
+                    processed_media_urls.append(media_url)
+            except Exception as e:
+                logger.error(f"Error uploading {media_url}: {e}")
+                raise HTTPException(status_code=500, detail=f"Error uploading media: {e}")
+
+        post_data.media_urls = processed_media_urls
+        if not post_data.cloudinary_public_ids:
+            post_data.cloudinary_public_ids = processed_cloudinary_ids
+
+        # ✅ Step 3: Parse scheduled time (keep your existing logic)
+        try:
+            scheduled_datetime = datetime.fromisoformat(post_data.scheduled_time.replace('Z', '+00:00'))
+
+            if scheduled_datetime.tzinfo is None:
+                scheduled_datetime = IST.localize(scheduled_datetime)
+                scheduled_datetime = scheduled_datetime.astimezone(timezone.utc)
+            elif scheduled_datetime.tzinfo != timezone.utc:
+                scheduled_datetime = scheduled_datetime.astimezone(timezone.utc)
+
+            logger.info(f"Scheduled time (UTC): {scheduled_datetime}")
+        except ValueError as ve:
+            logger.error(f"Invalid datetime format: {post_data.scheduled_time}")
+            raise HTTPException(status_code=400, detail=f"Invalid datetime format: {ve}")
+
+        # ✅ Step 4: Handle immediate/scheduled logic (unchanged)
+        current_time = datetime.now(timezone.utc)
+        time_diff = (scheduled_datetime - current_time).total_seconds()
+        is_immediate = post_data.immediate or time_diff <= 120
+        logger.info(f"Time difference: {time_diff}s, Is immediate: {is_immediate}")
+
+        # ✅ Step 5: Determine platforms
+        platforms = ["Instagram", "Facebook"] if post_data.platform == "Both" else [post_data.platform]
+        platform_display = post_data.platform if post_data.platform != "Both" else "Both"
+
+        created_posts = []
+        posted_media_ids = []
+
+        # ✅ Step 6: Loop through platforms (no change from your original)
+        for target_platform in platforms:
+            is_facebook = target_platform == "Facebook"
+
+            if is_immediate:
+                from tasks import post_media_immediately
+                success, media_id_or_error = await post_media_immediately(
+                    media_urls=post_data.media_urls,
+                    media_type=post_data.media_type,
+                    caption=post_data.caption,
+                    is_facebook=is_facebook
+                )
+
+                # ✅ Keep same notification and DB logic
+                # (no change from your existing block)
+                # ...
+            else:
+                # Schedule for later (same as before)
+                task = schedule_instagram_post.delay(
+                    media_url=post_data.media_urls,
+                    media_type=post_data.media_type,
+                    caption=post_data.caption,
+                    scheduled_time_str=scheduled_datetime.isoformat(),
+                    username=post_data.username,
+                    cloudinary_public_id=post_data.cloudinary_public_ids,
+                    is_facebook=is_facebook
+                )
+                # (rest unchanged)
+
+        # ✅ Return same JSON structure
+        # (unchanged below this line)
+        # ...
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating post: {e}", exc_info=True)
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+
+*****************************************************************************************************
+CELERY_APP.PY CHANGE
+
+from celery import Celery
+from datetime import timedelta
+from config import Config
+import os
+import sys
+
+# Ensure UTF-8 logging on Windows (optional)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+# Create uploads directory if it doesn't exist
+# It's good practice to ensure this exists before any tasks try to write to it.
+os.makedirs(Config.UPLOAD_FOLDER, exist_ok=True)
+
+# Initialize Celery
+celery_app = Celery(
+    'instagram_automation',
+    broker=Config.REDIS_URL,
+    backend=Config.REDIS_URL,
+    include=['tasks']
+)
+
+# Celery configuration
+celery_app.conf.update(
+    task_serializer='json',
+    accept_content=['json'],
+    result_serializer='json',
+    timezone='UTC',
+    enable_utc=True,
+
+    beat_schedule={
+        # Run monitor every 5 minutes to verify posts
+        'monitor-instagram-post-status-every-5-minutes': {
+            'task': 'tasks.monitor_instagram_post_status',
+            'schedule': timedelta(minutes=5),
+            'args': (),
+        },
+    },
+
+    worker_send_task_events=True,
+    task_track_started=True
+)
+
+# --- Runtime reliability config ---
+celery_app.conf.broker_transport_options = {'visibility_timeout': 3600}
+celery_app.conf.result_expires = 3600
+
+******************************************************************************************************
+task.py 141 - 158
+DATABASE_URL = "sqlite:///./instagram_automation.db"
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+Base = declarative_base()
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+*************************************************************************************************
+migrations.py file deleted
+
+
+from sqlalchemy import create_engine, text, MetaData, Table, Column, String, DateTime, Boolean, JSON, Text
+from config import Config
+import logging
+from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
+
+def run_migrations():
+    """Run database migrations"""
+    try:
+        # Create engine
+        engine = create_engine('sqlite:///social_media_assistant.db')
+
+        # Create MetaData instance
+        metadata = MetaData()
+
+        # Define the table
+        scheduled_posts = Table(
+            'scheduled_posts', metadata,
+            Column('id', String, primary_key=True),
+            Column('media_urls', JSON, nullable=False),
+            Column('media_type', String, nullable=False),
+            Column('caption', Text, nullable=False),
+            Column('scheduled_time', DateTime(timezone=True), nullable=False),
+            Column('username', String, nullable=False),
+            Column('status', String, default='scheduled'),
+            Column('celery_task_id', String, nullable=True),
+            Column('posting_attempt_at', DateTime(timezone=True), nullable=True),
+            Column('error_message', Text, nullable=True),
+            Column('media_id', String, nullable=True),
+            Column('created_at', DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)),
+            Column('updated_at', DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)),
+            Column('cloudinary_public_ids', JSON, nullable=True),
+            Column('is_facebook', Boolean, default=False),
+            Column('platforms', String, default='Instagram')
+        )
+
+        # Create table if it doesn't exist
+        metadata.create_all(engine)
+        logger.info("Ensured scheduled_posts table exists")
+
+        # Add platforms column if it doesn't exist
+        with engine.connect() as conn:
+            # Check if platforms column exists
+            result = conn.execute(text("PRAGMA table_info(scheduled_posts)"))
+            columns = [row[1] for row in result.fetchall()]
+
+            if 'platforms' not in columns:
+                logger.info("Adding 'platforms' column to scheduled_posts table")
+                conn.execute(text("""
+                    ALTER TABLE scheduled_posts
+                    ADD COLUMN platforms TEXT DEFAULT 'Instagram'
+                """))
+                conn.commit()
+                logger.info("Successfully added 'platforms' column")
+
+                # Update existing records based on is_facebook field
+                logger.info("Updating existing records with platform information")
+                conn.execute(text("""
+                    UPDATE scheduled_posts
+                    SET platforms = CASE
+                        WHEN is_facebook = 1 THEN 'Facebook'
+                        ELSE 'Instagram'
+                    END
+                """))
+                conn.commit()
+                logger.info("Successfully updated existing records")
+
+        logger.info("Migrations completed successfully")
+        return True
+
+    except Exception as e:
+        logger.error(f"Error running migrations: {str(e)}")
+        return False
+
+if __name__ == "__main__":
+    run_migrations()
+
+*******************************************************************************************
+celeary_app.py
+
+from celery import Celery
+from datetime import timedelta
+from config import Config
+import os
+import sys
+
+# ✅ Ensure UTF-8 logs on Windows
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+# ✅ Ensure uploads folder exists
+os.makedirs(Config.UPLOAD_FOLDER, exist_ok=True)
+
+# ✅ Initialize Celery
+celery_app = Celery(
+    'celery_app',
+    broker=Config.REDIS_URL,
+    backend=Config.REDIS_URL,
+    include=['tasks']
+)
+
+# ✅ Celery Configuration
+celery_app.conf.update(
+    task_serializer='json',
+    accept_content=['json'],
+    result_serializer='json',
+    timezone='UTC',  # Always keep UTC
+    enable_utc=True,
+    beat_schedule_timezone='UTC',
+
+    # Retry & reliability
+    broker_connection_retry_on_startup=True,
+    worker_send_task_events=True,
+    task_track_started=True,
+
+    # Scheduled Tasks
+    beat_schedule={
+        'monitor-instagram-post-status-every-5-minutes': {
+            'task': 'tasks.monitor_instagram_post_status',
+            'schedule': timedelta(minutes=5),
+            'args': (),
+        },
+    },
+
+    # Optional logging improvements
+    worker_hijack_root_logger=False,
+    worker_redirect_stdouts_level='INFO',
+)
+
+# ✅ Broker reliability
+celery_app.conf.broker_transport_options = {'visibility_timeout': 3600}
+celery_app.conf.result_expires = 3600

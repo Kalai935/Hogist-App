@@ -1,0 +1,22 @@
+{
+  "id": "cd33822d-694c-4e3f-a0ff-eff02c2bb941",
+  "media_urls": [
+    "https://res.cloudinary.com/dojxw2gy6/image/upload/v1760008970/instagram_posts/wig7md3mpbwougbhddaw.jpg"
+  ],
+  "media_type": "image",
+  "caption": "\ud83c\udf1f Creating something special just for Food Lovers! What's your take on this? Let us know in the comments! \ud83e\udd14 Double tap if you agree and share with someone who needs to see this! \ud83d\udcab #foodie #delicious #yummy #tasty #foodporn #instafood #foodstagram #cooking #recipe #dining",
+  "scheduled_time": "2025-10-09T11:27:51",
+  "username": "user",
+  "status": "scheduled",
+  "celery_task_id": null,
+  "posting_attempt_at": null,
+  "error_message": null,
+  "media_id": null,
+  "created_at": "2025-10-12T15:24:12.310837",
+  "updated_at": "2025-10-12T15:24:12.330306",
+  "cloudinary_public_ids": [
+    "wig7md3mpbwougbhddaw"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

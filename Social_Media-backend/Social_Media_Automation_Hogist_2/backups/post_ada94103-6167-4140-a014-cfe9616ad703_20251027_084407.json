@@ -1,0 +1,22 @@
+{
+  "id": "ada94103-6167-4140-a014-cfe9616ad703",
+  "media_urls": [
+    "https://res.cloudinary.com/datwmpays/image/upload/v1760349834/instagram_posts/pw2ajdwdm0xu3aily3fs.jpg"
+  ],
+  "media_type": "image",
+  "caption": "Capturing moments that tell stories. Perfect for Food Lovers! \ud83d\udcab #creative #content #socialmedia",
+  "scheduled_time": "2025-10-13T10:26:52",
+  "username": "user",
+  "status": "posted",
+  "celery_task_id": "c40a1e7f-69b6-4c51-b611-763899b1dda6",
+  "posting_attempt_at": "2025-10-27T08:39:01.862384",
+  "error_message": null,
+  "media_id": "17891670021224632",
+  "created_at": "2025-10-27T08:39:01.815278",
+  "updated_at": "2025-10-27T08:44:07.052887",
+  "cloudinary_public_ids": [
+    "pw2ajdwdm0xu3aily3fs"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

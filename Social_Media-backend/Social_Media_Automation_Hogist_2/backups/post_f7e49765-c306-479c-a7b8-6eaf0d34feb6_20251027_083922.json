@@ -1,0 +1,22 @@
+{
+  "id": "f7e49765-c306-479c-a7b8-6eaf0d34feb6",
+  "media_urls": [
+    "/uploads/693ac567b3314906a82b8c987303c2b3.jpeg"
+  ],
+  "media_type": "image",
+  "caption": "Donut worry, be happy! \ud83d\ude09 Look at these delicious donuts with chocolate icing and rainbow sprinkles! Which one would you grab first? \ud83e\udd14 Share with your friends! \ud83c\udf69 #DonutLove #SweetTooth #Dessert #FoodPhotography #TreatYourself #YummyFood #InstaSweet #Colorful #EatGood #ShareTheLove What's your take on this? \ud83e\udd14 Double tap if you agree and share with someone who needs this! \ud83d\udcab",
+  "scheduled_time": "2025-10-21T06:27:11",
+  "username": "user",
+  "status": "scheduled",
+  "celery_task_id": "04006a54-ba80-4f64-9285-3124eaabad93",
+  "posting_attempt_at": null,
+  "error_message": null,
+  "media_id": null,
+  "created_at": "2025-10-27T08:39:22.937627",
+  "updated_at": "2025-10-27T08:39:22.951623",
+  "cloudinary_public_ids": [
+    "693ac567b3314906a82b8c987303c2b3"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "f3607d9e-0ff8-42eb-a153-d394ec0fc286",
+  "media_urls": [
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761554695/instagram_posts/jm0gkcywuftw1kp6jlq8.png"
+  ],
+  "media_type": "image",
+  "caption": "Awww, is there anything sweeter than a golden puppy and a tabby kitten? \ud83e\udd7a Look at the kitten gazing up at the puppy! \ud83d\ude0d Like & share if you agree! \ud83e\udd70 #puppylove #kittensofinstagram #dogandcat #animalfriends #cutepets #petstagram #bffs #dogsofinstagram What's your take on this? \ud83e\udd14 Double tap if you agree and share with someone who needs this! \ud83d\udcab",
+  "scheduled_time": "2025-10-27T08:48:00",
+  "username": "user",
+  "status": "scheduled",
+  "celery_task_id": "5b9e5079-8dec-471d-a647-ae034ea68537",
+  "posting_attempt_at": null,
+  "error_message": null,
+  "media_id": "17891666478221867",
+  "created_at": "2025-10-27T08:44:55.813009",
+  "updated_at": "2025-10-27T08:48:18.320225",
+  "cloudinary_public_ids": [
+    "798e6fd47345424487502c41d7aee549"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}

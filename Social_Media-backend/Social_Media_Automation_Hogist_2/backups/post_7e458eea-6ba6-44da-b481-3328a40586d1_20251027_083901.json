@@ -1,0 +1,22 @@
+{
+  "id": "7e458eea-6ba6-44da-b481-3328a40586d1",
+  "media_urls": [
+    "https://res.cloudinary.com/datwmpays/image/upload/v1761552624/instagram_posts/mfmbpgmwd3xeixi2fyzp.png"
+  ],
+  "media_type": "image",
+  "caption": "Aww, look at this unlikely friendship! \ud83d\udc36\u2764\ufe0f The golden lab pup looks so curious about the little tabby kitten. Who else thinks they're adorable? Like & share! #PuppyLove #KittenLife #CuteAnimals #DogAndCat #PetFriends #AnimalLovers #GoldenLab #TabbyCat #FriendshipGoals #InstaPets What's your take on this? \ud83e\udd14 Double tap if you agree and share with someone who needs this! \ud83d\udcab",
+  "scheduled_time": "2025-10-27T08:15:00",
+  "username": "user",
+  "status": "scheduled",
+  "celery_task_id": "2d82ea99-6cb1-41e5-82aa-262de877659f",
+  "posting_attempt_at": null,
+  "error_message": null,
+  "media_id": null,
+  "created_at": "2025-10-27T08:10:24.998227",
+  "updated_at": "2025-10-27T08:10:25.276979",
+  "cloudinary_public_ids": [
+    "ab60a7ed5aa845eeb3f269971973aeb9"
+  ],
+  "is_facebook": false,
+  "platforms": "Instagram"
+}
